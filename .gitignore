@@ -1,0 +1,33 @@
+# Binaries and build artifacts
+/bin/
+/vigir
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+
+# Data and runtime files
+/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+
+# Frontend
+web/node_modules/
+web/dist/
+!web/dist/.gitkeep
+
+# OS and editor / IDE directories
+.DS_Store
+Thumbs.db
+.vscode/
+.cursor/
+.antigravity/
+.idea/
+*.swp
+*.swo
+*~

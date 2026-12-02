@@ -1,0 +1,24 @@
+services:
+  vigir:
+    build: .
+    image: vigir:latest
+    container_name: vigir
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - vigir_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - VIGIR_DATA_DIR=/data
+      - VIGIR_LISTEN=:8080
+      - VIGIR_RETENTION_DAYS=30
+
+volumes:
+  vigir_data:
