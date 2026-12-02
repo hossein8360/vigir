@@ -7,6 +7,9 @@ An ultra-lightweight, single-binary service and infrastructure uptime monitor wr
 ### Dashboard
 ![vigir Dashboard](docs/images/dashboard.png)
 
+### Create Monitor (HTTP, TCP, DNS, Ping, Docker, Redis, PostgreSQL & Heartbeat)
+![Create Monitor Modal](docs/images/create-monitor.png)
+
 ### Monitor Details & Latency Percentiles
 ![Monitor Detail Drawer](docs/images/monitor-detail.png)
 
