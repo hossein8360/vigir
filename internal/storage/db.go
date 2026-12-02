@@ -161,18 +161,37 @@ func (s *Store) PruneHistory(ctx context.Context, retentionDays int) (int64, err
 // GetSettings retrieves persisted runtime settings, falling back to defaultRetentionDays.
 func (s *Store) GetSettings(ctx context.Context, defaultRetentionDays int) (model.AppSettings, error) {
 	settings := model.AppSettings{RetentionDays: defaultRetentionDays}
-	var val string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = 'retention_days'`).Scan(&val)
-	if err == sql.ErrNoRows {
-		return settings, nil
-	}
+	rows, err := s.db.QueryContext(ctx, `SELECT key, value FROM settings`)
 	if err != nil {
 		return settings, err
 	}
-	if n, convErr := strconv.Atoi(val); convErr == nil && n >= 1 {
-		settings.RetentionDays = n
+	defer rows.Close()
+
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return settings, err
+		}
+		switch k {
+		case "retention_days":
+			if n, convErr := strconv.Atoi(v); convErr == nil && n >= 1 {
+				settings.RetentionDays = n
+			}
+		case "probe_cpu_threshold":
+			if f, convErr := strconv.ParseFloat(v, 64); convErr == nil && f >= 0 {
+				settings.ProbeCPUThreshold = f
+			}
+		case "probe_memory_threshold":
+			if f, convErr := strconv.ParseFloat(v, 64); convErr == nil && f >= 0 {
+				settings.ProbeMemoryThreshold = f
+			}
+		case "probe_disk_threshold":
+			if f, convErr := strconv.ParseFloat(v, 64); convErr == nil && f >= 0 {
+				settings.ProbeDiskThreshold = f
+			}
+		}
 	}
-	return settings, nil
+	return settings, rows.Err()
 }
 
 // UpdateSettings persists runtime settings.
@@ -180,9 +199,29 @@ func (s *Store) UpdateSettings(ctx context.Context, settings model.AppSettings) 
 	if settings.RetentionDays < 1 {
 		return fmt.Errorf("retention_days must be >= 1")
 	}
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO settings (key, value) VALUES ('retention_days', ?)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value
-	`, strconv.Itoa(settings.RetentionDays))
-	return err
+	for name, thr := range map[string]float64{
+		"probe_cpu_threshold":    settings.ProbeCPUThreshold,
+		"probe_memory_threshold": settings.ProbeMemoryThreshold,
+		"probe_disk_threshold":   settings.ProbeDiskThreshold,
+	} {
+		if thr < 0 || thr > 100 {
+			return fmt.Errorf("%s must be between 0 and 100", name)
+		}
+	}
+
+	pairs := map[string]string{
+		"retention_days":         strconv.Itoa(settings.RetentionDays),
+		"probe_cpu_threshold":    strconv.FormatFloat(settings.ProbeCPUThreshold, 'f', 2, 64),
+		"probe_memory_threshold": strconv.FormatFloat(settings.ProbeMemoryThreshold, 'f', 2, 64),
+		"probe_disk_threshold":   strconv.FormatFloat(settings.ProbeDiskThreshold, 'f', 2, 64),
+	}
+	for k, v := range pairs {
+		if _, err := s.db.ExecContext(ctx, `
+			INSERT INTO settings (key, value) VALUES (?, ?)
+			ON CONFLICT(key) DO UPDATE SET value = excluded.value
+		`, k, v); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -4,11 +4,14 @@ import { api, type MonitorPayload } from '../api';
 import type { Monitor, MonitorConfig, MonitorType } from '../types';
 
 const TYPE_OPTIONS: { value: MonitorType; label: string; hint: string }[] = [
-  { value: 'http', label: 'HTTP(S)', hint: 'URL + TLS inspection' },
-  { value: 'tcp', label: 'TCP Port', hint: 'Socket dial latency' },
-  { value: 'dns', label: 'DNS', hint: 'A / AAAA / CNAME / MX / TXT' },
-  { value: 'ping', label: 'ICMP Ping', hint: 'Unprivileged UDP ICMP' },
-  { value: 'heartbeat', label: 'Heartbeat', hint: 'Inbound cron push' },
+  { value: 'http', label: 'HTTP(S)', hint: 'URL + TLS' },
+  { value: 'tcp', label: 'TCP Port', hint: 'Socket dial' },
+  { value: 'dns', label: 'DNS', hint: 'Record lookup' },
+  { value: 'ping', label: 'ICMP Ping', hint: 'UDP ICMP' },
+  { value: 'docker', label: 'Docker', hint: 'Container state' },
+  { value: 'redis', label: 'Redis', hint: 'RESP PING' },
+  { value: 'postgres', label: 'PostgreSQL', hint: 'SELECT 1' },
+  { value: 'heartbeat', label: 'Heartbeat', hint: 'Cron push' },
 ];
 
 export function MonitorModal({
@@ -53,6 +56,22 @@ export function MonitorModal({
   // Ping config
   const [pingCount, setPingCount] = useState(1);
 
+  // Docker config
+  const [dockerHost, setDockerHost] = useState('');
+
+  // Redis config
+  const [redisUser, setRedisUser] = useState('');
+  const [redisPassword, setRedisPassword] = useState('');
+  const [redisTLS, setRedisTLS] = useState(false);
+
+  // PostgreSQL config
+  const [pgHost, setPgHost] = useState('');
+  const [pgPort, setPgPort] = useState(5432);
+  const [pgDatabase, setPgDatabase] = useState('postgres');
+  const [pgUser, setPgUser] = useState('postgres');
+  const [pgPassword, setPgPassword] = useState('');
+  const [pgSSLMode, setPgSSLMode] = useState<'disable' | 'prefer' | 'require'>('prefer');
+
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -91,6 +110,16 @@ export function MonitorModal({
       setDnsResolver(monitor.config.dns_resolver ?? '1.1.1.1:53');
       setDnsExpected(monitor.config.dns_expected || '');
       setPingCount(monitor.config.ping_count || 1);
+      setDockerHost(monitor.config.docker_host || '');
+      setRedisUser(monitor.config.redis_username || '');
+      setRedisPassword(monitor.config.redis_password || '');
+      setRedisTLS(monitor.config.redis_tls ?? false);
+      setPgHost(monitor.config.pg_host || '');
+      setPgPort(monitor.config.pg_port || 5432);
+      setPgDatabase(monitor.config.pg_database || 'postgres');
+      setPgUser(monitor.config.pg_user || 'postgres');
+      setPgPassword(monitor.config.pg_password || '');
+      setPgSSLMode((monitor.config.pg_sslmode as 'disable' | 'prefer' | 'require') || 'prefer');
     } else {
       setName('');
       setType('http');
@@ -116,6 +145,16 @@ export function MonitorModal({
       setDnsResolver('1.1.1.1:53');
       setDnsExpected('');
       setPingCount(1);
+      setDockerHost('');
+      setRedisUser('');
+      setRedisPassword('');
+      setRedisTLS(false);
+      setPgHost('');
+      setPgPort(5432);
+      setPgDatabase('postgres');
+      setPgUser('postgres');
+      setPgPassword('');
+      setPgSSLMode('prefer');
     }
   }, [open, monitor]);
 
@@ -155,14 +194,34 @@ export function MonitorModal({
       if (dnsExpected.trim()) config.dns_expected = dnsExpected.trim();
     } else if (type === 'ping') {
       config.ping_count = Math.min(5, Math.max(1, Number(pingCount) || 1));
+    } else if (type === 'docker') {
+      if (dockerHost.trim()) config.docker_host = dockerHost.trim();
+    } else if (type === 'redis') {
+      if (redisUser.trim()) config.redis_username = redisUser.trim();
+      if (redisPassword) config.redis_password = redisPassword;
+      config.redis_tls = redisTLS;
+      if (redisTLS) config.verify_tls = verifyTLS;
+    } else if (type === 'postgres') {
+      config.pg_host = pgHost.trim();
+      config.pg_port = Number(pgPort) || 5432;
+      config.pg_database = pgDatabase.trim() || 'postgres';
+      config.pg_user = pgUser.trim() || 'postgres';
+      if (pgPassword) config.pg_password = pgPassword;
+      config.pg_sslmode = pgSSLMode;
     } else if (type === 'heartbeat' && monitor?.config.heartbeat_token) {
       config.heartbeat_token = monitor.config.heartbeat_token;
     }
 
+    const computedTarget =
+      type === 'postgres'
+        ? target.trim() ||
+          `${pgHost.trim()}:${Number(pgPort) || 5432}/${pgDatabase.trim() || 'postgres'}`
+        : target.trim();
+
     const payload: MonitorPayload = {
       name: name.trim(),
       type,
-      target: target.trim(),
+      target: computedTarget,
       interval_seconds: Number(intervalSec) || 60,
       timeout_seconds: Number(timeoutSec) || 10,
       retries: Number(retries) || 1,
@@ -220,7 +279,7 @@ export function MonitorModal({
 
         <form onSubmit={handleSubmit} className="p-5 space-y-5">
           {/* Type selector */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {TYPE_OPTIONS.map((opt) => {
               const active = type === opt.value;
               return (
@@ -256,16 +315,44 @@ export function MonitorModal({
               />
             </div>
 
-            {type !== 'heartbeat' ? (
+            {type === 'heartbeat' ? (
+              <div>
+                <label className="block text-xs font-medium text-zinc-400 mb-1">
+                  Description / Job Label
+                </label>
+                <input
+                  type="text"
+                  value={target}
+                  onChange={(e) => setTarget(e.target.value)}
+                  placeholder="nightly-pg-backup"
+                  className="w-full rounded-lg border border-white/10 bg-[#09090b] px-3 py-2 text-sm font-mono text-zinc-100 placeholder-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+                />
+              </div>
+            ) : type === 'postgres' ? (
+              <div>
+                <label className="block text-xs font-medium text-zinc-400 mb-1">
+                  Display Target (optional)
+                </label>
+                <input
+                  type="text"
+                  value={target}
+                  onChange={(e) => setTarget(e.target.value)}
+                  placeholder="db.internal:5432/postgres"
+                  className="w-full rounded-lg border border-white/10 bg-[#09090b] px-3 py-2 text-sm font-mono text-zinc-100 placeholder-zinc-600 focus:border-emerald-500/60 focus:outline-none"
+                />
+              </div>
+            ) : (
               <div>
                 <label className="block text-xs font-medium text-zinc-400 mb-1">
                   {type === 'http'
                     ? 'URL'
-                    : type === 'tcp'
+                    : type === 'tcp' || type === 'redis'
                       ? 'Host : Port'
-                      : type === 'ping'
-                        ? 'Host or IP'
-                        : 'Domain / Hostname'}
+                      : type === 'docker'
+                        ? 'Container Name or ID'
+                        : type === 'ping'
+                          ? 'Host or IP'
+                          : 'Domain / Hostname'}
                 </label>
                 <input
                   type="text"
@@ -277,23 +364,14 @@ export function MonitorModal({
                       ? 'https://api.example.com/health'
                       : type === 'tcp'
                         ? 'db.internal:5432'
-                        : type === 'ping'
-                          ? '1.1.1.1'
-                          : 'example.com'
+                        : type === 'redis'
+                          ? 'redis.internal:6379'
+                          : type === 'docker'
+                            ? 'app-worker'
+                            : type === 'ping'
+                              ? '1.1.1.1'
+                              : 'example.com'
                   }
-                  className="w-full rounded-lg border border-white/10 bg-[#09090b] px-3 py-2 text-sm font-mono text-zinc-100 placeholder-zinc-600 focus:border-emerald-500/60 focus:outline-none"
-                />
-              </div>
-            ) : (
-              <div>
-                <label className="block text-xs font-medium text-zinc-400 mb-1">
-                  Description / Job Label
-                </label>
-                <input
-                  type="text"
-                  value={target}
-                  onChange={(e) => setTarget(e.target.value)}
-                  placeholder="nightly-pg-backup"
                   className="w-full rounded-lg border border-white/10 bg-[#09090b] px-3 py-2 text-sm font-mono text-zinc-100 placeholder-zinc-600 focus:border-emerald-500/60 focus:outline-none"
                 />
               </div>
@@ -598,6 +676,160 @@ export function MonitorModal({
                   onChange={(e) => setPingCount(Number(e.target.value))}
                   className="w-24 rounded-lg border border-white/10 bg-[#111113] px-2.5 py-1.5 text-sm font-mono text-zinc-100 focus:outline-none"
                 />
+              </div>
+            </div>
+          )}
+
+          {type === 'docker' && (
+            <div className="rounded-lg border border-white/10 bg-[#09090b] p-4 space-y-2.5">
+              <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                Docker Engine Options
+              </div>
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1">
+                  Docker Host Override (optional — defaults to --docker-host)
+                </label>
+                <input
+                  type="text"
+                  value={dockerHost}
+                  onChange={(e) => setDockerHost(e.target.value)}
+                  placeholder="unix:///var/run/docker.sock or http://docker-socket-proxy:2375"
+                  className="w-full rounded-lg border border-white/10 bg-[#111113] px-2.5 py-2 text-sm font-mono text-zinc-100 focus:outline-none"
+                />
+              </div>
+            </div>
+          )}
+
+          {type === 'redis' && (
+            <div className="rounded-lg border border-white/10 bg-[#09090b] p-4 space-y-3">
+              <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                Redis RESP Options
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">
+                    ACL Username (optional, Redis 6+)
+                  </label>
+                  <input
+                    type="text"
+                    value={redisUser}
+                    onChange={(e) => setRedisUser(e.target.value)}
+                    placeholder="default"
+                    className="w-full rounded-lg border border-white/10 bg-[#111113] px-2.5 py-2 text-sm font-mono text-zinc-100 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">
+                    Password (optional)
+                  </label>
+                  <input
+                    type="password"
+                    value={redisPassword}
+                    onChange={(e) => setRedisPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full rounded-lg border border-white/10 bg-[#111113] px-2.5 py-2 text-sm font-mono text-zinc-100 focus:outline-none"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-5 pt-1 text-xs text-zinc-300">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={redisTLS}
+                    onChange={(e) => setRedisTLS(e.target.checked)}
+                    className="rounded border-white/20 bg-zinc-900 accent-emerald-500"
+                  />
+                  Enable TLS
+                </label>
+                {redisTLS && (
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={verifyTLS}
+                      onChange={(e) => setVerifyTLS(e.target.checked)}
+                      className="rounded border-white/20 bg-zinc-900 accent-emerald-500"
+                    />
+                    Verify TLS Certificate
+                  </label>
+                )}
+              </div>
+            </div>
+          )}
+
+          {type === 'postgres' && (
+            <div className="rounded-lg border border-white/10 bg-[#09090b] p-4 space-y-3">
+              <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
+                PostgreSQL Connection (`SELECT 1`)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs text-zinc-400 mb-1">Host</label>
+                  <input
+                    type="text"
+                    required
+                    value={pgHost}
+                    onChange={(e) => setPgHost(e.target.value)}
+                    placeholder="db.internal"
+                    className="w-full rounded-lg border border-white/10 bg-[#111113] px-2.5 py-2 text-sm font-mono text-zinc-100 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">Port</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={pgPort}
+                    onChange={(e) => setPgPort(Number(e.target.value))}
+                    className="w-full rounded-lg border border-white/10 bg-[#111113] px-2.5 py-2 text-sm font-mono text-zinc-100 focus:outline-none"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">Database</label>
+                  <input
+                    type="text"
+                    value={pgDatabase}
+                    onChange={(e) => setPgDatabase(e.target.value)}
+                    placeholder="postgres"
+                    className="w-full rounded-lg border border-white/10 bg-[#111113] px-2.5 py-2 text-sm font-mono text-zinc-100 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">SSL Mode</label>
+                  <select
+                    value={pgSSLMode}
+                    onChange={(e) =>
+                      setPgSSLMode(e.target.value as 'disable' | 'prefer' | 'require')
+                    }
+                    className="w-full rounded-lg border border-white/10 bg-[#111113] px-2.5 py-2 text-sm font-mono text-zinc-100 focus:outline-none"
+                  >
+                    <option value="disable">disable</option>
+                    <option value="prefer">prefer</option>
+                    <option value="require">require</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">User</label>
+                  <input
+                    type="text"
+                    value={pgUser}
+                    onChange={(e) => setPgUser(e.target.value)}
+                    placeholder="postgres"
+                    className="w-full rounded-lg border border-white/10 bg-[#111113] px-2.5 py-2 text-sm font-mono text-zinc-100 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-zinc-400 mb-1">Password</label>
+                  <input
+                    type="password"
+                    value={pgPassword}
+                    onChange={(e) => setPgPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="w-full rounded-lg border border-white/10 bg-[#111113] px-2.5 py-2 text-sm font-mono text-zinc-100 focus:outline-none"
+                  />
+                </div>
               </div>
             </div>
           )}

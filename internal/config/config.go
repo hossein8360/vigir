@@ -13,6 +13,7 @@ type Config struct {
 	ListenAddr      string
 	DataDir         string
 	ConfigFile      string
+	DockerHost      string
 	RetentionDays   int
 	Workers         int
 	HeartbeatTick   time.Duration
@@ -27,6 +28,7 @@ func Default() Config {
 	return Config{
 		ListenAddr:      ":8080",
 		DataDir:         "./data",
+		DockerHost:      "unix:///var/run/docker.sock",
 		RetentionDays:   30,
 		Workers:         16,
 		HeartbeatTick:   5 * time.Second,
@@ -48,6 +50,9 @@ func ParseFlags(args []string) (Config, error) {
 	}
 	if v := os.Getenv("VIGIR_CONFIG"); v != "" {
 		cfg.ConfigFile = v
+	}
+	if v := os.Getenv("VIGIR_DOCKER_HOST"); v != "" {
+		cfg.DockerHost = v
 	}
 	if v := os.Getenv("VIGIR_RETENTION_DAYS"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -71,6 +76,7 @@ func ParseFlags(args []string) (Config, error) {
 	fs.StringVar(&cfg.ListenAddr, "listen", cfg.ListenAddr, "HTTP listen address")
 	fs.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "Directory for SQLite database and state")
 	fs.StringVar(&cfg.ConfigFile, "config", cfg.ConfigFile, "Optional declarative monitors.yaml file path")
+	fs.StringVar(&cfg.DockerHost, "docker-host", cfg.DockerHost, "Docker Engine socket or TCP endpoint")
 	fs.IntVar(&cfg.RetentionDays, "retention-days", cfg.RetentionDays, "Default check history retention in days")
 	fs.IntVar(&cfg.Workers, "workers", cfg.Workers, "Maximum concurrent check workers")
 

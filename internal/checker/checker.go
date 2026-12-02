@@ -18,8 +18,18 @@ import (
 
 const maxBodyBytes = 1 << 20 // 1 MiB cap for assertion inspection
 
+// Options supplies runtime defaults for checkers (such as the Docker Engine host).
+type Options struct {
+	DockerHost string
+}
+
 // Run executes a single probe for the given monitor within ctx.
 func Run(ctx context.Context, m model.Monitor) model.CheckResult {
+	return RunWithOptions(ctx, m, Options{})
+}
+
+// RunWithOptions executes a single probe using runtime defaults from opts.
+func RunWithOptions(ctx context.Context, m model.Monitor, opts Options) model.CheckResult {
 	timeout := time.Duration(m.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
 		timeout = 10 * time.Second
@@ -36,6 +46,12 @@ func Run(ctx context.Context, m model.Monitor) model.CheckResult {
 		return checkDNS(checkCtx, m)
 	case model.MonitorTypePing:
 		return checkPing(checkCtx, m)
+	case model.MonitorTypeDocker:
+		return checkDocker(checkCtx, m, opts)
+	case model.MonitorTypeRedis:
+		return checkRedis(checkCtx, m)
+	case model.MonitorTypePostgres:
+		return checkPostgres(checkCtx, m)
 	default:
 		return model.CheckResult{
 			MonitorID: m.ID,

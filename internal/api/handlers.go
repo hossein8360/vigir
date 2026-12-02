@@ -179,6 +179,9 @@ func (s *Server) handleListMonitors(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	for i := range items {
+		items[i].Monitor = items[i].Monitor.MaskSecrets()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"monitors": items})
 }
 
@@ -198,14 +201,30 @@ type monitorRequest struct {
 	Public          *bool               `json:"public,omitempty"`
 }
 
-func validateMonitorReq(req monitorRequest) error {
+func validateMonitorReq(req *monitorRequest) error {
 	if strings.TrimSpace(req.Name) == "" {
 		return errors.New("name is required")
 	}
 	switch req.Type {
-	case model.MonitorTypeHTTP, model.MonitorTypeTCP, model.MonitorTypeDNS, model.MonitorTypePing:
+	case model.MonitorTypeHTTP, model.MonitorTypeTCP, model.MonitorTypeDNS, model.MonitorTypePing,
+		model.MonitorTypeDocker, model.MonitorTypeRedis:
 		if strings.TrimSpace(req.Target) == "" {
 			return errors.New("target is required")
+		}
+	case model.MonitorTypePostgres:
+		if strings.TrimSpace(req.Target) == "" && strings.TrimSpace(req.Config.PGHost) == "" {
+			return errors.New("postgres host or target is required")
+		}
+		if strings.TrimSpace(req.Target) == "" {
+			port := req.Config.PGPort
+			if port <= 0 {
+				port = 5432
+			}
+			db := strings.TrimSpace(req.Config.PGDatabase)
+			if db == "" {
+				db = "postgres"
+			}
+			req.Target = fmt.Sprintf("%s:%d/%s", strings.TrimSpace(req.Config.PGHost), port, db)
 		}
 	case model.MonitorTypeHeartbeat:
 		// Target is optional for push heartbeats.
@@ -221,7 +240,7 @@ func (s *Server) handleCreateMonitor(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
-	if err := validateMonitorReq(req); err != nil {
+	if err := validateMonitorReq(&req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -254,7 +273,7 @@ func (s *Server) handleCreateMonitor(w http.ResponseWriter, r *http.Request) {
 		_ = s.sched.TriggerNow(r.Context(), m.ID)
 	}
 
-	writeJSON(w, http.StatusCreated, map[string]any{"monitor": m})
+	writeJSON(w, http.StatusCreated, map[string]any{"monitor": m.MaskSecrets()})
 }
 
 func (s *Server) handleGetMonitor(w http.ResponseWriter, r *http.Request) {
@@ -302,7 +321,7 @@ func (s *Server) handleGetMonitor(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"monitor":      m,
+		"monitor":      m.MaskSecrets(),
 		"stats":        stats,
 		"checks":       checks,
 		"incidents":    incidents,
@@ -326,10 +345,6 @@ func (s *Server) handleUpdateMonitor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if existing.Source == model.MonitorSourceYAML {
-		writeError(w, http.StatusForbidden, "declarative YAML monitors cannot be paused from the UI; edit monitors.yaml instead")
-		return
-	}
-	if existing.Source == model.MonitorSourceYAML {
 		writeError(w, http.StatusForbidden, "declarative YAML monitors are read-only in the UI; edit monitors.yaml instead")
 		return
 	}
@@ -338,7 +353,7 @@ func (s *Server) handleUpdateMonitor(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
-	if err := validateMonitorReq(req); err != nil {
+	if err := validateMonitorReq(&req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -367,7 +382,7 @@ func (s *Server) handleUpdateMonitor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.sched.NotifyChanged()
-	writeJSON(w, http.StatusOK, map[string]any{"monitor": m})
+	writeJSON(w, http.StatusOK, map[string]any{"monitor": m.MaskSecrets()})
 }
 
 func (s *Server) handleDeleteMonitor(w http.ResponseWriter, r *http.Request) {
@@ -383,10 +398,6 @@ func (s *Server) handleDeleteMonitor(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if existing.Source == model.MonitorSourceYAML {
-		writeError(w, http.StatusForbidden, "declarative YAML monitors cannot be paused from the UI; edit monitors.yaml instead")
 		return
 	}
 	if existing.Source == model.MonitorSourceYAML {
@@ -443,7 +454,7 @@ func (s *Server) handlePauseMonitor(w http.ResponseWriter, r *http.Request) {
 	if !updated.Paused && updated.Type != model.MonitorTypeHeartbeat {
 		_ = s.sched.TriggerNow(r.Context(), updated.ID)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"monitor": updated})
+	writeJSON(w, http.StatusOK, map[string]any{"monitor": updated.MaskSecrets()})
 }
 
 func (s *Server) handleCheckNow(w http.ResponseWriter, r *http.Request) {
@@ -834,7 +845,7 @@ func (s *Server) handleProbeTasks(w http.ResponseWriter, r *http.Request) {
 		region = "remote"
 	}
 	version := strings.TrimSpace(r.URL.Query().Get("version"))
-	_ = s.store.UpsertProbeHeartbeat(r.Context(), tok.ID, tok.Name, region, version)
+	_, _ = s.store.UpsertProbeHeartbeat(r.Context(), tok.ID, tok.Name, region, version, nil)
 
 	monitors, err := s.store.ListMonitors(r.Context())
 	if err != nil {
@@ -883,7 +894,18 @@ func (s *Server) handleProbeReport(w http.ResponseWriter, r *http.Request) {
 	if region == "" {
 		region = "remote"
 	}
-	_ = s.store.UpsertProbeHeartbeat(r.Context(), tok.ID, tok.Name, region, payload.ProbeVersion)
+	probeInfo, hbErr := s.store.UpsertProbeHeartbeat(r.Context(), tok.ID, tok.Name, region, payload.ProbeVersion, payload.Vitals)
+	if hbErr == nil && payload.Vitals != nil {
+		if settings, sErr := s.store.GetSettings(r.Context(), s.cfg.RetentionDays); sErr == nil {
+			_ = s.alerts.EvaluateProbeVitals(r.Context(), probeInfo, settings)
+		}
+		if s.hub != nil {
+			s.hub.Publish(model.SSEEvent{
+				Type: "probe_updated",
+				Data: probeInfo,
+			})
+		}
+	}
 
 	ingested := 0
 	for _, item := range payload.Results {

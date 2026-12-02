@@ -101,24 +101,84 @@ func (s *Store) DeleteProbeToken(ctx context.Context, id int64) error {
 	return nil
 }
 
-// UpsertProbeHeartbeat records a regional probe's liveness and version.
-func (s *Store) UpsertProbeHeartbeat(ctx context.Context, tokenID int64, name, region, version string) error {
+// UpsertProbeHeartbeat records a regional probe's liveness, version, and optional host vitals.
+func (s *Store) UpsertProbeHeartbeat(ctx context.Context, tokenID int64, name, region, version string, vitals *model.ProbeVitals) (model.ProbeInfo, error) {
 	now := time.Now().UTC()
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO probes (token_id, name, region, version, last_seen_at)
-		VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT(token_id, region) DO UPDATE SET
-			name = excluded.name,
-			version = excluded.version,
-			last_seen_at = excluded.last_seen_at
-	`, tokenID, name, region, version, now)
+	if vitals != nil {
+		_, err := s.db.ExecContext(ctx, `
+			INSERT INTO probes (
+				token_id, name, region, version,
+				cpu_percent, memory_percent, disk_percent, vitals_updated_at, last_seen_at
+			)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(token_id, region) DO UPDATE SET
+				name = excluded.name,
+				version = excluded.version,
+				cpu_percent = excluded.cpu_percent,
+				memory_percent = excluded.memory_percent,
+				disk_percent = excluded.disk_percent,
+				vitals_updated_at = excluded.vitals_updated_at,
+				last_seen_at = excluded.last_seen_at
+		`, tokenID, name, region, version,
+			round2(vitals.CPUPercent), round2(vitals.MemoryPercent), round2(vitals.DiskPercent), now, now)
+		if err != nil {
+			return model.ProbeInfo{}, err
+		}
+	} else {
+		_, err := s.db.ExecContext(ctx, `
+			INSERT INTO probes (token_id, name, region, version, last_seen_at)
+			VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(token_id, region) DO UPDATE SET
+				name = excluded.name,
+				version = excluded.version,
+				last_seen_at = excluded.last_seen_at
+		`, tokenID, name, region, version, now)
+		if err != nil {
+			return model.ProbeInfo{}, err
+		}
+	}
+	return s.GetProbe(ctx, tokenID, region)
+}
+
+// GetProbe fetches a single probe registration by tokenID and region.
+func (s *Store) GetProbe(ctx context.Context, tokenID int64, region string) (model.ProbeInfo, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, token_id, name, region, version,
+		       cpu_percent, memory_percent, disk_percent, vitals_updated_at, vitals_alert_flags, last_seen_at
+		FROM probes WHERE token_id = ? AND region = ?
+	`, tokenID, region)
+	return scanProbeRow(row, time.Now().UTC().Add(-90*time.Second))
+}
+
+// UpdateProbeAlertFlags updates the active threshold breach flags for a probe.
+func (s *Store) UpdateProbeAlertFlags(ctx context.Context, probeID int64, flags string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE probes SET vitals_alert_flags = ? WHERE id = ?`, flags, probeID)
 	return err
+}
+
+func scanProbeRow(row interface{ Scan(dest ...any) error }, cutoff time.Time) (model.ProbeInfo, error) {
+	var p model.ProbeInfo
+	var vitalsAt sql.NullTime
+	if err := row.Scan(
+		&p.ID, &p.TokenID, &p.Name, &p.Region, &p.Version,
+		&p.CPUPercent, &p.MemoryPercent, &p.DiskPercent, &vitalsAt, &p.VitalsAlertFlags, &p.LastSeenAt,
+	); err != nil {
+		return p, err
+	}
+	if vitalsAt.Valid {
+		t := vitalsAt.Time.UTC()
+		p.VitalsUpdatedAt = &t
+	}
+	p.LastSeenAt = p.LastSeenAt.UTC()
+	p.Online = p.LastSeenAt.After(cutoff)
+	return p, nil
 }
 
 // ListProbes returns all probes ordered by most recently seen, flagging probes online if seen within 90s.
 func (s *Store) ListProbes(ctx context.Context) ([]model.ProbeInfo, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, token_id, name, region, version, last_seen_at
+		SELECT id, token_id, name, region, version,
+		       cpu_percent, memory_percent, disk_percent, vitals_updated_at, vitals_alert_flags, last_seen_at
 		FROM probes
 		ORDER BY region ASC, last_seen_at DESC
 	`)
@@ -130,12 +190,10 @@ func (s *Store) ListProbes(ctx context.Context) ([]model.ProbeInfo, error) {
 	cutoff := time.Now().UTC().Add(-90 * time.Second)
 	var out []model.ProbeInfo
 	for rows.Next() {
-		var p model.ProbeInfo
-		if err := rows.Scan(&p.ID, &p.TokenID, &p.Name, &p.Region, &p.Version, &p.LastSeenAt); err != nil {
+		p, err := scanProbeRow(rows, cutoff)
+		if err != nil {
 			return nil, err
 		}
-		p.LastSeenAt = p.LastSeenAt.UTC()
-		p.Online = p.LastSeenAt.After(cutoff)
 		out = append(out, p)
 	}
 	if out == nil {

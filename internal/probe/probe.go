@@ -30,6 +30,7 @@ type Config struct {
 	ServerURL          string
 	Token              string
 	Region             string
+	DockerHost         string
 	PollInterval       time.Duration
 	Workers            int
 	InsecureSkipVerify bool
@@ -39,6 +40,7 @@ type Config struct {
 // ParseFlags parses CLI flags and environment variables for `vigir probe`.
 func ParseFlags(args []string, version string) (Config, error) {
 	cfg := Config{
+		DockerHost:   "unix:///var/run/docker.sock",
 		PollInterval: 10 * time.Second,
 		Workers:      8,
 		Version:      version,
@@ -52,6 +54,9 @@ func ParseFlags(args []string, version string) (Config, error) {
 	if v := os.Getenv("VIGIR_PROBE_REGION"); v != "" {
 		cfg.Region = v
 	}
+	if v := os.Getenv("VIGIR_DOCKER_HOST"); v != "" {
+		cfg.DockerHost = v
+	}
 	if v := os.Getenv("VIGIR_PROBE_WORKERS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			cfg.Workers = n
@@ -62,6 +67,7 @@ func ParseFlags(args []string, version string) (Config, error) {
 	fs.StringVar(&cfg.ServerURL, "server", cfg.ServerURL, "Central vigir server URL")
 	fs.StringVar(&cfg.Token, "token", cfg.Token, "Probe authentication token")
 	fs.StringVar(&cfg.Region, "region", cfg.Region, "Region identifier (e.g. eu-central)")
+	fs.StringVar(&cfg.DockerHost, "docker-host", cfg.DockerHost, "Docker Engine socket or TCP endpoint")
 	fs.DurationVar(&cfg.PollInterval, "poll-interval", cfg.PollInterval, "Task polling interval")
 	fs.IntVar(&cfg.Workers, "workers", cfg.Workers, "Maximum concurrent check workers")
 	fs.BoolVar(&cfg.InsecureSkipVerify, "insecure-skip-verify", false, "Skip TLS verification when talking to central server")
@@ -105,6 +111,7 @@ func SignReport(token string, body []byte) string {
 type Agent struct {
 	cfg      Config
 	client   *http.Client
+	vitals   *VitalsCollector
 	mu       sync.Mutex
 	monitors map[int64]model.Monitor
 	nextRun  map[int64]time.Time
@@ -127,6 +134,7 @@ func NewAgent(cfg Config) *Agent {
 			Timeout:   15 * time.Second,
 			Transport: tr,
 		},
+		vitals:   &VitalsCollector{},
 		monitors: make(map[int64]model.Monitor),
 		nextRun:  make(map[int64]time.Time),
 		inFlight: make(map[int64]bool),
@@ -279,7 +287,9 @@ func (a *Agent) worker(ctx context.Context) {
 				if ctx.Err() != nil {
 					return
 				}
-				res := checker.Run(ctx, m)
+				res := checker.RunWithOptions(ctx, m, checker.Options{
+					DockerHost: a.cfg.DockerHost,
+				})
 				item := model.ProbeResultItem{
 					MonitorID:        m.ID,
 					Status:           res.Status,
@@ -306,17 +316,22 @@ func (a *Agent) reportLoop(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 
+	lastReport := time.Time{}
 	var batch []model.ProbeResultItem
-	flush := func(flushCtx context.Context) {
-		if len(batch) == 0 {
+	flush := func(flushCtx context.Context, force bool) {
+		if len(batch) == 0 && (!force || time.Since(lastReport) < 15*time.Second) {
 			return
 		}
 		if err := a.sendBatch(flushCtx, batch); err != nil {
 			log.Printf("probe report failed (%d items): %v", len(batch), err)
 			return
 		}
+		lastReport = time.Now()
 		batch = batch[:0]
 	}
+
+	// Send initial host vitals immediately on startup.
+	flush(ctx, true)
 
 	for {
 		select {
@@ -327,7 +342,7 @@ func (a *Agent) reportLoop(ctx context.Context) {
 					batch = append(batch, item)
 				default:
 					flushCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-					flush(flushCtx)
+					flush(flushCtx, false)
 					cancel()
 					return
 				}
@@ -335,19 +350,24 @@ func (a *Agent) reportLoop(ctx context.Context) {
 		case item := <-a.results:
 			batch = append(batch, item)
 			if len(batch) >= 20 {
-				flush(ctx)
+				flush(ctx, false)
 			}
 		case <-ticker.C:
-			flush(ctx)
+			flush(ctx, true)
 		}
 	}
 }
 
 func (a *Agent) sendBatch(ctx context.Context, items []model.ProbeResultItem) error {
+	if items == nil {
+		items = []model.ProbeResultItem{}
+	}
+	v := a.vitals.Sample()
 	payload := model.ProbeReportPayload{
 		Region:       a.cfg.Region,
 		ProbeVersion: a.cfg.Version,
 		Timestamp:    time.Now().UTC(),
+		Vitals:       &v,
 		Results:      items,
 	}
 	raw, err := json.Marshal(payload)

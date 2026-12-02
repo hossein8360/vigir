@@ -48,6 +48,17 @@ type ReconcileStats struct {
 }
 
 var nonSlugChars = regexp.MustCompile(`[^a-z0-9]+`)
+var envPlaceholderRe = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+
+func expandEnvIfSet(s string) string {
+	return envPlaceholderRe.ReplaceAllStringFunc(s, func(match string) string {
+		key := match[2 : len(match)-1]
+		if val, ok := os.LookupEnv(key); ok {
+			return val
+		}
+		return match
+	})
+}
 
 func slugify(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
@@ -72,13 +83,38 @@ func ParseYAML(raw []byte) ([]MonitorSpec, error) {
 			return nil, fmt.Errorf("monitors[%d]: name is required", i)
 		}
 		switch spec.Type {
-		case model.MonitorTypeHTTP, model.MonitorTypeTCP, model.MonitorTypeDNS, model.MonitorTypePing:
+		case model.MonitorTypeHTTP, model.MonitorTypeTCP, model.MonitorTypeDNS, model.MonitorTypePing,
+			model.MonitorTypeDocker, model.MonitorTypeRedis:
 			if spec.Target == "" {
 				return nil, fmt.Errorf("monitors[%d] (%s): target is required", i, spec.Name)
+			}
+		case model.MonitorTypePostgres:
+			spec.Config.PGHost = expandEnvIfSet(strings.TrimSpace(spec.Config.PGHost))
+			spec.Config.PGPassword = expandEnvIfSet(spec.Config.PGPassword)
+			if spec.Target == "" && spec.Config.PGHost == "" {
+				return nil, fmt.Errorf("monitors[%d] (%s): target or config.pg_host is required", i, spec.Name)
+			}
+			if spec.Target == "" {
+				port := spec.Config.PGPort
+				if port <= 0 {
+					port = 5432
+				}
+				db := spec.Config.PGDatabase
+				if db == "" {
+					db = "postgres"
+				}
+				spec.Target = fmt.Sprintf("%s:%d/%s", spec.Config.PGHost, port, db)
 			}
 		case model.MonitorTypeHeartbeat:
 		default:
 			return nil, fmt.Errorf("monitors[%d] (%s): invalid type %q", i, spec.Name, spec.Type)
+		}
+
+		if spec.Type == model.MonitorTypeRedis {
+			spec.Config.RedisPassword = expandEnvIfSet(spec.Config.RedisPassword)
+		}
+		for k, v := range spec.Config.Headers {
+			spec.Config.Headers[k] = expandEnvIfSet(v)
 		}
 
 		key := strings.TrimSpace(spec.ID)
@@ -204,13 +240,33 @@ func declarativeEqual(cur, desired model.Monitor) bool {
 		reflect.DeepEqual(cur.Config, desired.Config)
 }
 
-// ExportYAML serializes monitors into a clean declarative monitors.yaml document.
+// ExportYAML serializes monitors into a clean declarative monitors.yaml document,
+// redacting secret credential fields with ${ENV_VAR} placeholders.
 func ExportYAML(monitors []model.Monitor) ([]byte, error) {
 	specs := make([]MonitorSpec, 0, len(monitors))
 	for _, m := range monitors {
 		key := m.YAMLKey
 		if key == "" {
 			key = slugify(m.Name)
+		}
+		cfg := m.Config
+		if cfg.RedisPassword != "" {
+			cfg.RedisPassword = "${REDIS_PASSWORD}"
+		}
+		if cfg.PGPassword != "" {
+			cfg.PGPassword = "${PG_PASSWORD}"
+		}
+		if len(cfg.Headers) > 0 {
+			redacted := make(map[string]string, len(cfg.Headers))
+			for hk, hv := range cfg.Headers {
+				lower := strings.ToLower(hk)
+				if lower == "authorization" || strings.Contains(lower, "token") || strings.Contains(lower, "secret") || strings.Contains(lower, "key") {
+					redacted[hk] = "${HTTP_HEADER_SECRET}"
+				} else {
+					redacted[hk] = hv
+				}
+			}
+			cfg.Headers = redacted
 		}
 		specs = append(specs, MonitorSpec{
 			ID:              key,
@@ -225,7 +281,7 @@ func ExportYAML(monitors []model.Monitor) ([]byte, error) {
 			CooldownSeconds: m.CooldownSeconds,
 			GraceSeconds:    m.GraceSeconds,
 			Paused:          m.Paused,
-			Config:          m.Config,
+			Config:          cfg,
 		})
 	}
 	return yaml.Marshal(FileSpec{Monitors: specs})

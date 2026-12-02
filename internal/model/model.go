@@ -14,7 +14,12 @@ const (
 	MonitorTypeDNS       MonitorType = "dns"
 	MonitorTypePing      MonitorType = "ping"
 	MonitorTypeHeartbeat MonitorType = "heartbeat"
+	MonitorTypeDocker    MonitorType = "docker"
+	MonitorTypeRedis     MonitorType = "redis"
+	MonitorTypePostgres  MonitorType = "postgres"
 )
+
+const MaskedSecret = "********"
 
 const (
 	MonitorSourceUI   = "ui"
@@ -52,6 +57,22 @@ type MonitorConfig struct {
 
 	// Ping fields
 	PingCount int `json:"ping_count,omitempty" yaml:"ping_count,omitempty"`
+
+	// Docker fields
+	DockerHost string `json:"docker_host,omitempty" yaml:"docker_host,omitempty"`
+
+	// Redis fields
+	RedisUsername string `json:"redis_username,omitempty" yaml:"redis_username,omitempty"`
+	RedisPassword string `json:"redis_password,omitempty" yaml:"redis_password,omitempty"`
+	RedisTLS      bool   `json:"redis_tls,omitempty" yaml:"redis_tls,omitempty"`
+
+	// PostgreSQL fields
+	PGHost     string `json:"pg_host,omitempty" yaml:"pg_host,omitempty"`
+	PGPort     int    `json:"pg_port,omitempty" yaml:"pg_port,omitempty"`
+	PGDatabase string `json:"pg_database,omitempty" yaml:"pg_database,omitempty"`
+	PGUser     string `json:"pg_user,omitempty" yaml:"pg_user,omitempty"`
+	PGPassword string `json:"pg_password,omitempty" yaml:"pg_password,omitempty"`
+	PGSSLMode  string `json:"pg_sslmode,omitempty" yaml:"pg_sslmode,omitempty"`
 
 	// Heartbeat fields
 	HeartbeatToken string `json:"heartbeat_token,omitempty" yaml:"heartbeat_token,omitempty"`
@@ -281,9 +302,23 @@ type APIKey struct {
 	CreatedAt  time.Time  `json:"created_at"`
 }
 
+// MaskSecrets returns a shallow copy of Monitor with sensitive credentials redacted for UI API responses.
+func (m Monitor) MaskSecrets() Monitor {
+	if m.Config.RedisPassword != "" {
+		m.Config.RedisPassword = MaskedSecret
+	}
+	if m.Config.PGPassword != "" {
+		m.Config.PGPassword = MaskedSecret
+	}
+	return m
+}
+
 // AppSettings holds runtime-configurable settings persisted in SQLite.
 type AppSettings struct {
-	RetentionDays int `json:"retention_days"`
+	RetentionDays        int     `json:"retention_days"`
+	ProbeCPUThreshold    float64 `json:"probe_cpu_threshold"`
+	ProbeMemoryThreshold float64 `json:"probe_memory_threshold"`
+	ProbeDiskThreshold   float64 `json:"probe_disk_threshold"`
 }
 
 // SSEEvent is broadcast to connected browser clients via Server-Sent Events.
@@ -303,15 +338,27 @@ type ProbeToken struct {
 	CreatedAt  time.Time  `json:"created_at"`
 }
 
+// ProbeVitals reports host CPU, memory, and root disk utilization percentages.
+type ProbeVitals struct {
+	CPUPercent    float64 `json:"cpu_percent"`
+	MemoryPercent float64 `json:"memory_percent"`
+	DiskPercent   float64 `json:"disk_percent"`
+}
+
 // ProbeInfo describes the live health and heartbeat of a connected remote probe.
 type ProbeInfo struct {
-	ID         int64     `json:"id"`
-	TokenID    int64     `json:"token_id"`
-	Name       string    `json:"name"`
-	Region     string    `json:"region"`
-	Version    string    `json:"version"`
-	LastSeenAt time.Time `json:"last_seen_at"`
-	Online     bool      `json:"online"`
+	ID               int64      `json:"id"`
+	TokenID          int64      `json:"token_id"`
+	Name             string     `json:"name"`
+	Region           string     `json:"region"`
+	Version          string     `json:"version"`
+	CPUPercent       float64    `json:"cpu_percent"`
+	MemoryPercent    float64    `json:"memory_percent"`
+	DiskPercent      float64    `json:"disk_percent"`
+	VitalsUpdatedAt  *time.Time `json:"vitals_updated_at,omitempty"`
+	VitalsAlertFlags string     `json:"-"`
+	LastSeenAt       time.Time  `json:"last_seen_at"`
+	Online           bool       `json:"online"`
 }
 
 // ProbeResultItem represents a single probe execution reported to the central server.
@@ -333,5 +380,6 @@ type ProbeReportPayload struct {
 	Region       string            `json:"region"`
 	ProbeVersion string            `json:"probe_version"`
 	Timestamp    time.Time         `json:"timestamp"`
+	Vitals       *ProbeVitals      `json:"vitals,omitempty"`
 	Results      []ProbeResultItem `json:"results"`
 }

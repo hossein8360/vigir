@@ -21,16 +21,51 @@ monitors:
       follow_redirects: true
       verify_tls: true
 
-  - id: postgres-tcp
+  - id: postgres-primary
     name: PostgreSQL Primary
-    type: tcp
-    target: db.internal:5432
-    group: Infrastructure
+    type: postgres
+    target: db.internal:5432/app
+    group: Databases
     tags:
       - db
-    interval_seconds: 60
+      - postgres
+    interval_seconds: 30
     timeout_seconds: 5
     retries: 2
+    config:
+      pg_host: db.internal
+      pg_port: 5432
+      pg_database: app
+      pg_user: vigir_ro
+      pg_password: ${PG_PASSWORD}
+      pg_sslmode: prefer
+
+  - id: redis-cache
+    name: Redis Session Cache
+    type: redis
+    target: redis.internal:6379
+    group: Databases
+    tags:
+      - cache
+      - redis
+    interval_seconds: 30
+    timeout_seconds: 5
+    config:
+      redis_username: default
+      redis_password: ${REDIS_PASSWORD}
+      redis_tls: false
+
+  - id: worker-container
+    name: Background Worker Container
+    type: docker
+    target: app-worker
+    group: Containers
+    tags:
+      - docker
+    interval_seconds: 30
+    timeout_seconds: 5
+    config:
+      docker_host: unix:///var/run/docker.sock
 
   - id: edge-dns
     name: Public DNS Resolution

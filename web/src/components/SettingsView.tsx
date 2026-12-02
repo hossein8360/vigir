@@ -54,6 +54,10 @@ export function SettingsView({
   const [spMsg, setSpMsg] = useState('');
 
   const [retentionMsg, setRetentionMsg] = useState('');
+  const [cpuThreshold, setCpuThreshold] = useState(0);
+  const [memThreshold, setMemThreshold] = useState(90);
+  const [diskThreshold, setDiskThreshold] = useState(85);
+  const [thresholdMsg, setThresholdMsg] = useState('');
 
   // Distributed probes
   const [probes, setProbes] = useState<ProbeInfo[]>([]);
@@ -75,6 +79,9 @@ export function SettingsView({
     setApiKeys(keyRes.api_keys);
     setStatusPages(spRes.status_pages);
     setRetentionDays(setRes.settings.retention_days);
+    setCpuThreshold(setRes.settings.probe_cpu_threshold ?? 0);
+    setMemThreshold(setRes.settings.probe_memory_threshold ?? 0);
+    setDiskThreshold(setRes.settings.probe_disk_threshold ?? 0);
     setProbes(probeRes.probes);
     setProbeTokens(probeRes.tokens);
 
@@ -191,9 +198,26 @@ export function SettingsView({
 
   async function handleSaveRetention(e: FormEvent) {
     e.preventDefault();
-    await api.updateSettings({ retention_days: Number(retentionDays) || 30 });
+    await api.updateSettings({
+      retention_days: Number(retentionDays) || 30,
+      probe_cpu_threshold: Number(cpuThreshold) || 0,
+      probe_memory_threshold: Number(memThreshold) || 0,
+      probe_disk_threshold: Number(diskThreshold) || 0,
+    });
     setRetentionMsg('Retention policy updated.');
     setTimeout(() => setRetentionMsg(''), 2500);
+  }
+
+  async function handleSaveThresholds(e: FormEvent) {
+    e.preventDefault();
+    await api.updateSettings({
+      retention_days: Number(retentionDays) || 30,
+      probe_cpu_threshold: Number(cpuThreshold) || 0,
+      probe_memory_threshold: Number(memThreshold) || 0,
+      probe_disk_threshold: Number(diskThreshold) || 0,
+    });
+    setThresholdMsg('Probe alert thresholds saved.');
+    setTimeout(() => setThresholdMsg(''), 2500);
   }
 
   return (
@@ -707,76 +731,188 @@ export function SettingsView({
               probes.map((p) => (
                 <div
                   key={p.id}
-                  className="flex items-center justify-between rounded-lg border border-white/10 bg-[#09090b] px-3 py-2.5 text-xs"
+                  className="rounded-lg border border-white/10 bg-[#09090b] px-3.5 py-3 text-xs space-y-2.5"
                 >
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`h-2 w-2 rounded-full ${
-                          p.online ? 'bg-emerald-400' : 'bg-zinc-600'
-                        }`}
-                      />
-                      <span className="font-medium text-zinc-100">{p.name}</span>
-                      <span className="rounded bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
-                        {p.region}
-                      </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            p.online ? 'bg-emerald-400' : 'bg-zinc-600'
+                          }`}
+                        />
+                        <span className="font-medium text-zinc-100">{p.name}</span>
+                        <span className="rounded bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300">
+                          {p.region}
+                        </span>
+                      </div>
+                      <div className="font-mono text-[11px] text-zinc-500">
+                        v{p.version || 'unknown'} • last seen{' '}
+                        {new Date(p.last_seen_at).toLocaleString()}
+                      </div>
                     </div>
-                    <div className="font-mono text-[11px] text-zinc-500">
-                      v{p.version || 'unknown'} • last seen{' '}
-                      {new Date(p.last_seen_at).toLocaleString()}
-                    </div>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-mono ${
+                        p.online
+                          ? 'bg-emerald-500/15 text-emerald-400'
+                          : 'bg-zinc-800 text-zinc-400'
+                      }`}
+                    >
+                      {p.online ? 'ONLINE' : 'STALE'}
+                    </span>
                   </div>
-                  <span
-                    className={`rounded-full px-2 py-0.5 text-[10px] font-mono ${
-                      p.online
-                        ? 'bg-emerald-500/15 text-emerald-400'
-                        : 'bg-zinc-800 text-zinc-400'
-                    }`}
-                  >
-                    {p.online ? 'ONLINE' : 'STALE'}
-                  </span>
+
+                  {p.vitals_updated_at && (
+                    <div className="grid grid-cols-3 gap-2.5 pt-1 border-t border-white/5">
+                      <VitalBar
+                        label="CPU"
+                        value={p.cpu_percent}
+                        threshold={cpuThreshold}
+                      />
+                      <VitalBar
+                        label="RAM"
+                        value={p.memory_percent}
+                        threshold={memThreshold}
+                      />
+                      <VitalBar
+                        label="Disk"
+                        value={p.disk_percent}
+                        threshold={diskThreshold}
+                      />
+                    </div>
+                  )}
                 </div>
               ))
             )}
           </div>
 
-          <div className="space-y-2">
-            <div className="text-xs font-medium text-zinc-400">Registered Probe Tokens</div>
-            {probeTokens.length === 0 ? (
-              <div className="rounded-lg border border-white/10 bg-[#09090b] p-3 text-xs text-zinc-500">
-                No probe tokens created.
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <div className="text-xs font-medium text-zinc-400">
+                Registered Probe Tokens
               </div>
-            ) : (
-              probeTokens.map((t) => (
-                <div
-                  key={t.id}
-                  className="flex items-center justify-between rounded-lg border border-white/10 bg-[#09090b] px-3 py-2 text-xs"
-                >
-                  <div>
-                    <span className="font-medium text-zinc-200">{t.name}</span>
-                    {t.region && (
-                      <span className="ml-2 rounded bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
-                        {t.region}
-                      </span>
-                    )}
-                    <span className="ml-2 font-mono text-zinc-500">{t.prefix}…</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await api.deleteProbeToken(t.id);
-                      void refreshAll();
-                    }}
-                    className="text-red-400 hover:text-red-300"
-                  >
-                    Revoke
-                  </button>
+              {probeTokens.length === 0 ? (
+                <div className="rounded-lg border border-white/10 bg-[#09090b] p-3 text-xs text-zinc-500">
+                  No probe tokens created.
                 </div>
-              ))
-            )}
+              ) : (
+                probeTokens.map((t) => (
+                  <div
+                    key={t.id}
+                    className="flex items-center justify-between rounded-lg border border-white/10 bg-[#09090b] px-3 py-2 text-xs"
+                  >
+                    <div>
+                      <span className="font-medium text-zinc-200">{t.name}</span>
+                      {t.region && (
+                        <span className="ml-2 rounded bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+                          {t.region}
+                        </span>
+                      )}
+                      <span className="ml-2 font-mono text-zinc-500">{t.prefix}…</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await api.deleteProbeToken(t.id);
+                        void refreshAll();
+                      }}
+                      className="text-red-400 hover:text-red-300"
+                    >
+                      Revoke
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <form
+              onSubmit={handleSaveThresholds}
+              className="rounded-lg border border-white/10 bg-[#09090b] p-3.5 space-y-3"
+            >
+              <div className="text-xs font-medium text-zinc-300">
+                Probe Host Vital Alert Thresholds (% — 0 disables)
+              </div>
+              <div className="grid grid-cols-3 gap-2.5 text-xs">
+                <div>
+                  <label className="block text-[11px] text-zinc-500 mb-1">CPU %</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={cpuThreshold}
+                    onChange={(e) => setCpuThreshold(Number(e.target.value))}
+                    className="w-full rounded border border-white/10 bg-[#111113] px-2 py-1.5 font-mono text-zinc-100 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-zinc-500 mb-1">RAM %</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={memThreshold}
+                    onChange={(e) => setMemThreshold(Number(e.target.value))}
+                    className="w-full rounded border border-white/10 bg-[#111113] px-2 py-1.5 font-mono text-zinc-100 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-zinc-500 mb-1">Disk %</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    value={diskThreshold}
+                    onChange={(e) => setDiskThreshold(Number(e.target.value))}
+                    className="w-full rounded border border-white/10 bg-[#111113] px-2 py-1.5 font-mono text-zinc-100 focus:outline-none"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-3">
+                <button
+                  type="submit"
+                  className="rounded-lg bg-white/10 px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-white/15"
+                >
+                  Save Thresholds
+                </button>
+                {thresholdMsg && (
+                  <span className="text-xs text-emerald-400">{thresholdMsg}</span>
+                )}
+              </div>
+            </form>
           </div>
         </div>
       </section>
+    </div>
+  );
+}
+
+function VitalBar({
+  label,
+  value,
+  threshold,
+}: {
+  label: string;
+  value: number;
+  threshold: number;
+}) {
+  const pct = Math.min(100, Math.max(0, value));
+  const breached = threshold > 0 && pct >= threshold;
+  const barCls = breached
+    ? 'bg-red-500'
+    : pct >= 75
+      ? 'bg-amber-400'
+      : 'bg-emerald-500';
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
+        <span className="text-zinc-500">{label}</span>
+        <span className={breached ? 'text-red-400 font-semibold' : 'text-zinc-300'}>
+          {pct.toFixed(0)}%
+        </span>
+      </div>
+      <div className="h-1.5 w-full rounded-full bg-zinc-800 overflow-hidden">
+        <div className={`h-full rounded-full ${barCls}`} style={{ width: `${pct}%` }} />
+      </div>
     </div>
   );
 }

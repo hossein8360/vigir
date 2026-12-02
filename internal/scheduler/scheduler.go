@@ -236,7 +236,9 @@ func (s *Scheduler) executeMonitor(ctx context.Context, m model.Monitor) {
 		return
 	}
 
-	res := checker.Run(ctx, m)
+	res := checker.RunWithOptions(ctx, m, checker.Options{
+		DockerHost: s.cfg.DockerHost,
+	})
 	outcome, err := s.alerts.ProcessCheck(ctx, m, res)
 	if err != nil {
 		return
@@ -251,7 +253,7 @@ func (s *Scheduler) publishOutcome(outcome alert.EvaluationOutcome) {
 	s.hub.Publish(model.SSEEvent{
 		Type: "check_result",
 		Data: map[string]any{
-			"monitor": outcome.Monitor,
+			"monitor": outcome.Monitor.MaskSecrets(),
 			"result":  outcome.Result,
 		},
 	})

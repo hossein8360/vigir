@@ -80,6 +80,36 @@ func Handler(store *storage.Store) http.HandlerFunc {
 				fmt.Fprintf(&b, "vigir_probe_up{name=%q,region=%q,version=%q} %d\n",
 					p.Name, p.Region, p.Version, val)
 			}
+
+			b.WriteString("# HELP vigir_probe_cpu_percent Host CPU utilization percentage reported by remote probe.\n")
+			b.WriteString("# TYPE vigir_probe_cpu_percent gauge\n")
+			for _, p := range probes {
+				if p.VitalsUpdatedAt == nil {
+					continue
+				}
+				fmt.Fprintf(&b, "vigir_probe_cpu_percent{name=%q,region=%q} %.2f\n",
+					p.Name, p.Region, p.CPUPercent)
+			}
+
+			b.WriteString("# HELP vigir_probe_memory_percent Host memory utilization percentage reported by remote probe.\n")
+			b.WriteString("# TYPE vigir_probe_memory_percent gauge\n")
+			for _, p := range probes {
+				if p.VitalsUpdatedAt == nil {
+					continue
+				}
+				fmt.Fprintf(&b, "vigir_probe_memory_percent{name=%q,region=%q} %.2f\n",
+					p.Name, p.Region, p.MemoryPercent)
+			}
+
+			b.WriteString("# HELP vigir_probe_disk_percent Root filesystem disk utilization percentage reported by remote probe.\n")
+			b.WriteString("# TYPE vigir_probe_disk_percent gauge\n")
+			for _, p := range probes {
+				if p.VitalsUpdatedAt == nil {
+					continue
+				}
+				fmt.Fprintf(&b, "vigir_probe_disk_percent{name=%q,region=%q} %.2f\n",
+					p.Name, p.Region, p.DiskPercent)
+			}
 		}
 
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")

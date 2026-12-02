@@ -1,4 +1,12 @@
-export type MonitorType = 'http' | 'tcp' | 'dns' | 'ping' | 'heartbeat';
+export type MonitorType =
+  | 'http'
+  | 'tcp'
+  | 'dns'
+  | 'ping'
+  | 'docker'
+  | 'redis'
+  | 'postgres'
+  | 'heartbeat';
 export type MonitorStatus = 'up' | 'down' | 'degraded' | 'paused' | 'pending';
 export type ChannelType = 'telegram' | 'zulip' | 'discord' | 'slack' | 'webhook';
 
@@ -16,6 +24,16 @@ export interface MonitorConfig {
   dns_resolver?: string;
   dns_expected?: string;
   ping_count?: number;
+  docker_host?: string;
+  redis_username?: string;
+  redis_password?: string;
+  redis_tls?: boolean;
+  pg_host?: string;
+  pg_port?: number;
+  pg_database?: string;
+  pg_user?: string;
+  pg_password?: string;
+  pg_sslmode?: string;
   heartbeat_token?: string;
 }
 
@@ -131,6 +149,10 @@ export interface ProbeInfo {
   name: string;
   region: string;
   version: string;
+  cpu_percent: number;
+  memory_percent: number;
+  disk_percent: number;
+  vitals_updated_at?: string;
   last_seen_at: string;
   online: boolean;
 }
@@ -194,6 +216,9 @@ export interface APIKey {
 
 export interface AppSettings {
   retention_days: number;
+  probe_cpu_threshold: number;
+  probe_memory_threshold: number;
+  probe_disk_threshold: number;
 }
 
 export interface AuthStatus {

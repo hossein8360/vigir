@@ -23,10 +23,12 @@ import (
 type EventType string
 
 const (
-	EventDown       EventType = "monitor.down"
-	EventRecovered  EventType = "monitor.up"
-	EventSSLWarning EventType = "monitor.ssl_expiring"
-	EventTest       EventType = "test"
+	EventDown           EventType = "monitor.down"
+	EventRecovered      EventType = "monitor.up"
+	EventSSLWarning     EventType = "monitor.ssl_expiring"
+	EventProbeThreshold EventType = "probe.threshold"
+	EventProbeRecovered EventType = "probe.recovered"
+	EventTest           EventType = "test"
 )
 
 // Notification describes an alert message delivered to notification channels.
@@ -201,6 +203,69 @@ func (e *Engine) ProcessCheck(ctx context.Context, m model.Monitor, res model.Ch
 	}
 
 	return outcome, nil
+}
+
+// EvaluateProbeVitals checks reported probe CPU/memory/disk usage against configured thresholds
+// and dispatches once-per-breach / once-per-recovery notifications.
+func (e *Engine) EvaluateProbeVitals(ctx context.Context, p model.ProbeInfo, settings model.AppSettings) error {
+	active := make(map[string]bool)
+	for _, f := range strings.Split(p.VitalsAlertFlags, ",") {
+		f = strings.TrimSpace(f)
+		if f != "" {
+			active[f] = true
+		}
+	}
+
+	checks := []struct {
+		key       string
+		label     string
+		val       float64
+		threshold float64
+	}{
+		{"cpu", "CPU", p.CPUPercent, settings.ProbeCPUThreshold},
+		{"memory", "Memory", p.MemoryPercent, settings.ProbeMemoryThreshold},
+		{"disk", "Disk", p.DiskPercent, settings.ProbeDiskThreshold},
+	}
+
+	var nextFlags []string
+	now := time.Now().UTC()
+
+	for _, c := range checks {
+		breached := c.threshold > 0 && c.val >= c.threshold
+		if breached {
+			nextFlags = append(nextFlags, c.key)
+			if !active[c.key] {
+				e.dispatchAll(ctx, Notification{
+					Event: EventProbeThreshold,
+					Title: fmt.Sprintf("PROBE %s HIGH (%s): %s", strings.ToUpper(c.label), p.Region, p.Name),
+					Message: fmt.Sprintf(
+						"Probe %s (%s) %s usage is %.1f%% (threshold %.1f%%).",
+						p.Name, p.Region, c.label, c.val, c.threshold,
+					),
+					Cause:     fmt.Sprintf("%s %.1f%% >= %.1f%%", c.label, c.val, c.threshold),
+					Status:    model.StatusDegraded,
+					Timestamp: now,
+				})
+			}
+		} else if active[c.key] {
+			e.dispatchAll(ctx, Notification{
+				Event: EventProbeRecovered,
+				Title: fmt.Sprintf("PROBE %s RECOVERED (%s): %s", strings.ToUpper(c.label), p.Region, p.Name),
+				Message: fmt.Sprintf(
+					"Probe %s (%s) %s usage returned to normal (%.1f%%).",
+					p.Name, p.Region, c.label, c.val,
+				),
+				Status:    model.StatusUp,
+				Timestamp: now,
+			})
+		}
+	}
+
+	joined := strings.Join(nextFlags, ",")
+	if joined != p.VitalsAlertFlags {
+		return e.store.UpdateProbeAlertFlags(ctx, p.ID, joined)
+	}
+	return nil
 }
 
 func sslWarnLevel(days int) int {

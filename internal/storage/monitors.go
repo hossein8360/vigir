@@ -321,6 +321,12 @@ func (s *Store) UpdateMonitor(ctx context.Context, m model.Monitor) (model.Monit
 	if m.Type == model.MonitorTypeHeartbeat && m.Config.HeartbeatToken == "" {
 		m.Config.HeartbeatToken = existing.Config.HeartbeatToken
 	}
+	if m.Config.RedisPassword == model.MaskedSecret {
+		m.Config.RedisPassword = existing.Config.RedisPassword
+	}
+	if m.Config.PGPassword == model.MaskedSecret {
+		m.Config.PGPassword = existing.Config.PGPassword
+	}
 	if err := normalizeMonitorDefaults(&m); err != nil {
 		return model.Monitor{}, err
 	}
