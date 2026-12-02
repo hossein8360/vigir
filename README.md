@@ -2,6 +2,17 @@
 
 An ultra-lightweight, single-binary service and infrastructure uptime monitor written in Go with an embedded React + TypeScript web UI and native Prometheus observability.
 
+## Screenshots
+
+### Dashboard
+![vigir Dashboard](docs/images/dashboard.png)
+
+### Monitor Details & Latency Percentiles
+![Monitor Detail Drawer](docs/images/monitor-detail.png)
+
+### Public Status Page
+![Public Status Page](docs/images/status-page.png)
+
 ## Architecture
 
 - **Single Static Binary (`CGO_ENABLED=0`)**: Compiled Go backend with the Vite-built frontend embedded via `//go:embed`.
@@ -85,7 +96,7 @@ See [monitors.example.yaml](monitors.example.yaml) for a full example.
 
 ```yaml
 monitors:
-  - id: api-health                 # Optional stable key (defaults to slugified name)
+    - id: api-health               # Optional stable key (defaults to slugified name)
     name: Production API           # Required display name
     type: http                     # http | tcp | dns | ping | heartbeat
     target: https://api.example.com/health
